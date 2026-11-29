@@ -1,3 +1,10 @@
+## 0.5.9
+
+* Linux: add `WindowVisibilityState` combining GTK3 `window-state-event` (`GDK_WINDOW_STATE_ICONIFIED`, `GDK_WINDOW_STATE_WITHDRAWN`, `GDK_WINDOW_STATE_FOCUSED`), `visibility-notify-event` (`GDK_VISIBILITY_FULLY_OBSCURED` / `GDK_VISIBILITY_PARTIAL` / `GDK_VISIBILITY_UNOBSCURED`), and `map`/`unmap` signals so minimizing, switching workspaces, or fully obscuring an unfocused toplevel on GNOME Wayland (Mutter) suspends off-screen CEF rendering (`SetWindowlessFrameRate(1)` + `OnPaint` gating) without relying solely on `GDK_WINDOW_STATE_ICONIFIED`.
+* Linux: explicitly enable `GDK_VISIBILITY_NOTIFY_MASK | GDK_STRUCTURE_MASK` on the top-level `GtkWindow` and its realized `GdkWindow` while preserving active rendering for visible unfocused side-by-side windows, guarding focused windows against stale obscure notifications, and keeping background audio, cookies, playback position, and last-frame texture restoration intact.
+* Linux: preserve X11 `GDK_WINDOW_STATE_ICONIFIED` minimize/restore semantics and expose `windowIconified`, `windowFullyObscured`, `windowMapped`, and `windowFocused` alongside `windowMinimized` in `getDiagnostics`.
+* Linux: add 5 native `WindowVisibilityState` GoogleTest cases covering X11 iconify/restore, Wayland `GDK_VISIBILITY_FULLY_OBSCURED` suspension/restore, focused-window stale-obscure guarding, unmap/withdrawn transitions, Hide/Show orthogonality, and clean exit while suspended.
+
 ## 0.5.8
 
 * Linux: implement `ChromiumWebViewController.setRenderingActive(bool)` and automatic GTK window-minimization (`GDK_WINDOW_STATE_ICONIFIED`) rendering suspension in `CefBrowserHandler` and `FlutterChromiumWebviewPlugin`.

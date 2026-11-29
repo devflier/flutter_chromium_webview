@@ -9,6 +9,7 @@
 #include "include/cef_texture.h"
 #include "include/cef_runtime_manager.h"
 #include "include/cef_browser_handler.h"
+#include "include/window_visibility_state.h"
 
 namespace flutter_chromium_webview {
 namespace test {
@@ -477,6 +478,123 @@ TEST(CefBrowserHandlerRenderingSuspension,
   EXPECT_EQ(pixels[0], 56);
   EXPECT_EQ(pixels[1], 34);
   EXPECT_EQ(pixels[2], 12);
+}
+
+TEST(WindowVisibilityState, X11IconifyAndRestoreTogglesSuspension) {
+  WindowVisibilityState state;
+  EXPECT_FALSE(state.IsSuspended());
+
+  state.OnWindowStateChanged(
+      static_cast<GdkWindowState>(GDK_WINDOW_STATE_ICONIFIED));
+  EXPECT_TRUE(state.iconified);
+  EXPECT_TRUE(state.IsSuspended());
+
+  state.OnWindowStateChanged(
+      static_cast<GdkWindowState>(GDK_WINDOW_STATE_FOCUSED));
+  EXPECT_FALSE(state.iconified);
+  EXPECT_FALSE(state.IsSuspended());
+}
+
+TEST(WindowVisibilityState, WaylandSuspendAndRestoreViaFullyObscured) {
+  WindowVisibilityState state;
+  // GNOME Mutter on Wayland clears FOCUSED and emits GDK_VISIBILITY_FULLY_OBSCURED
+  // without setting GDK_WINDOW_STATE_ICONIFIED.
+  state.OnWindowStateChanged(static_cast<GdkWindowState>(0));
+  EXPECT_FALSE(state.focused);
+  EXPECT_FALSE(state.IsSuspended());  // Still visible side-by-side.
+
+  state.OnVisibilityChanged(GDK_VISIBILITY_FULLY_OBSCURED);
+  EXPECT_TRUE(state.fully_obscured);
+  EXPECT_TRUE(state.IsSuspended());
+
+  // Restoring (or returning to workspace) clears FULLY_OBSCURED before/with focus.
+  state.OnVisibilityChanged(GDK_VISIBILITY_UNOBSCURED);
+  EXPECT_FALSE(state.fully_obscured);
+  EXPECT_FALSE(state.IsSuspended());
+
+  // Partial visibility also resumes rendering cleanly.
+  state.OnVisibilityChanged(GDK_VISIBILITY_FULLY_OBSCURED);
+  EXPECT_TRUE(state.IsSuspended());
+  state.OnVisibilityChanged(GDK_VISIBILITY_PARTIAL);
+  EXPECT_FALSE(state.IsSuspended());
+}
+
+TEST(WindowVisibilityState, FocusedWindowGuardsAgainstStaleObscuredNotification) {
+  WindowVisibilityState state;
+  state.OnWindowStateChanged(
+      static_cast<GdkWindowState>(GDK_WINDOW_STATE_FOCUSED));
+  state.OnVisibilityChanged(GDK_VISIBILITY_FULLY_OBSCURED);
+  // Focused, mapped, non-iconified window must stay active.
+  EXPECT_FALSE(state.IsSuspended());
+
+  // Losing focus while still obscured suspends rendering; regaining focus clears stale flag.
+  state.OnWindowStateChanged(static_cast<GdkWindowState>(0));
+  EXPECT_TRUE(state.IsSuspended());
+  state.OnWindowStateChanged(
+      static_cast<GdkWindowState>(GDK_WINDOW_STATE_FOCUSED));
+  EXPECT_FALSE(state.fully_obscured);
+  EXPECT_FALSE(state.IsSuspended());
+}
+
+TEST(WindowVisibilityState, UnmapAndWithdrawnSuspendUntilRemapped) {
+  WindowVisibilityState state;
+  state.OnUnmap();
+  EXPECT_TRUE(state.IsSuspended());
+  state.OnMap();
+  EXPECT_FALSE(state.IsSuspended());
+
+  state.OnWindowStateChanged(
+      static_cast<GdkWindowState>(GDK_WINDOW_STATE_WITHDRAWN));
+  EXPECT_TRUE(state.IsSuspended());
+  state.OnMap();
+  EXPECT_FALSE(state.IsSuspended());
+}
+
+TEST(WindowVisibilityState, CombinesOrthogonallyWithHideVideoAndCleanExitWhileSuspended) {
+  g_autoptr(FlutterChromiumTexture) tex = flutter_chromium_texture_new();
+  g_autoptr(FlutterChromiumTexture) popup = flutter_chromium_texture_new();
+  auto bridge = GtkBrowserBridge::Create(nullptr, tex, popup, {});
+  CefRefPtr<CefBrowserHandler> handler =
+      new CefBrowserHandler(bridge, /*runtime_slot_held=*/false);
+
+  WindowVisibilityState state;
+  // Hide mini-video explicitly.
+  handler->SetRenderingActive(false);
+  EXPECT_FALSE(handler->IsRenderingEffectivelyActive());
+
+  // Wayland minimize while hidden keeps rendering suspended.
+  state.OnWindowStateChanged(static_cast<GdkWindowState>(0));
+  state.OnVisibilityChanged(GDK_VISIBILITY_FULLY_OBSCURED);
+  handler->SetWindowMinimized(state.IsSuspended());
+  EXPECT_TRUE(handler->IsWindowMinimized());
+  EXPECT_FALSE(handler->IsRenderingEffectivelyActive());
+
+  // Wayland restore while still hidden must NOT resume rendering until Show Video.
+  state.OnVisibilityChanged(GDK_VISIBILITY_UNOBSCURED);
+  handler->SetWindowMinimized(state.IsSuspended());
+  EXPECT_FALSE(handler->IsWindowMinimized());
+  EXPECT_FALSE(handler->IsRenderingEffectivelyActive());
+
+  // Show Video resumes immediately and publishes frames again.
+  handler->SetRenderingActive(true);
+  EXPECT_TRUE(handler->IsRenderingEffectivelyActive());
+
+  CefRenderHandler::RectList dirty;
+  const uint8_t frame[] = {10, 20, 30, 255};
+  handler->OnPaint(nullptr, PET_VIEW, dirty, frame, 1, 1);
+  EXPECT_EQ(handler->published_frames(), 1u);
+
+  // Re-suspending via Wayland FULLY_OBSCURED suppresses paints cleanly and
+  // closing the GTK bridge while suspended leaves no dangling texture state.
+  state.OnVisibilityChanged(GDK_VISIBILITY_FULLY_OBSCURED);
+  handler->SetWindowMinimized(state.IsSuspended());
+  EXPECT_TRUE(handler->IsWindowMinimized());
+  EXPECT_FALSE(handler->IsRenderingEffectivelyActive());
+  handler->OnPaint(nullptr, PET_VIEW, dirty, frame, 1, 1);
+  EXPECT_EQ(handler->suppressed_frames(), 1u);
+
+  bridge->UnregisterAndCloseOnGtk();
+  EXPECT_TRUE(bridge->closed);
 }
 
 }  // namespace test

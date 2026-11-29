@@ -2,6 +2,7 @@
 #include "include/cef_runtime_manager.h"
 #include "include/cef_browser_handler.h"
 #include "include/cef_keyboard.h"
+#include "include/window_visibility_state.h"
 #include <gtk/gtk.h>
 #include <sys/utsname.h>
 #include <cmath>
@@ -30,6 +31,7 @@ struct _FlutterChromiumWebviewPlugin {
   bool resetting;
   bool detached;
   bool window_minimized;
+  flutter_chromium_webview::WindowVisibilityState* window_visibility;
 };
 
 G_DEFINE_TYPE(FlutterChromiumWebviewPlugin, flutter_chromium_webview_plugin, G_TYPE_OBJECT)
@@ -111,21 +113,62 @@ void ViewDestroyed(GtkWidget*, FlutterChromiumWebviewPlugin* self) {
   CloseAll(self);
 }
 
-gboolean WindowStateEvent(GtkWidget*, GdkEventWindowState* event,
-                          FlutterChromiumWebviewPlugin* self) {
-  if (!event || !self) return FALSE;
-  const bool minimized =
-      (event->new_window_state & GDK_WINDOW_STATE_ICONIFIED) != 0;
-  if (self->window_minimized == minimized) return FALSE;
-  self->window_minimized = minimized;
+void SyncWindowSuspension(FlutterChromiumWebviewPlugin* self) {
+  if (!self || !self->window_visibility) return;
+  const bool suspended = self->window_visibility->IsSuspended();
+  if (self->window_minimized == suspended) return;
+  self->window_minimized = suspended;
   if (self->browsers) {
     for (auto& entry : *self->browsers) {
       if (entry.second && !entry.second->IsClosing()) {
-        entry.second->SetWindowMinimized(minimized);
+        entry.second->SetWindowMinimized(suspended);
       }
     }
   }
+}
+
+void EnsureWindowVisibilityEventMask(GtkWidget* window) {
+  if (!window) return;
+  gtk_widget_add_events(window, GDK_VISIBILITY_NOTIFY_MASK | GDK_STRUCTURE_MASK);
+  if (GdkWindow* gdk_window = gtk_widget_get_window(window)) {
+    const gint mask = gdk_window_get_events(gdk_window);
+    gdk_window_set_events(
+        gdk_window,
+        static_cast<GdkEventMask>(mask | GDK_VISIBILITY_NOTIFY_MASK | GDK_STRUCTURE_MASK));
+  }
+}
+
+void WindowRealized(GtkWidget* window, FlutterChromiumWebviewPlugin*) {
+  EnsureWindowVisibilityEventMask(window);
+}
+
+gboolean WindowStateEvent(GtkWidget*, GdkEventWindowState* event,
+                          FlutterChromiumWebviewPlugin* self) {
+  if (!event || !self || !self->window_visibility) return FALSE;
+  self->window_visibility->OnWindowStateChanged(event->new_window_state);
+  SyncWindowSuspension(self);
   return FALSE;
+}
+
+gboolean WindowVisibilityEvent(GtkWidget*, GdkEventVisibility* event,
+                               FlutterChromiumWebviewPlugin* self) {
+  if (!event || !self || !self->window_visibility) return FALSE;
+  self->window_visibility->OnVisibilityChanged(event->state);
+  SyncWindowSuspension(self);
+  return FALSE;
+}
+
+void WindowMapped(GtkWidget* window, FlutterChromiumWebviewPlugin* self) {
+  if (!self || !self->window_visibility) return;
+  EnsureWindowVisibilityEventMask(window);
+  self->window_visibility->OnMap();
+  SyncWindowSuspension(self);
+}
+
+void WindowUnmapped(GtkWidget*, FlutterChromiumWebviewPlugin* self) {
+  if (!self || !self->window_visibility) return;
+  self->window_visibility->OnUnmap();
+  SyncWindowSuspension(self);
 }
 }  // namespace
 
@@ -198,6 +241,14 @@ static void handle_method(FlutterChromiumWebviewPlugin* self, FlMethodCall* call
     fl_value_set_string_take(result, "pumpRunning", fl_value_new_bool(runtime->pump_running()));
     fl_value_set_string_take(result, "focused", fl_value_new_bool(self->keyboard && self->keyboard->focused()));
     fl_value_set_string_take(result, "windowMinimized", fl_value_new_bool(self->window_minimized));
+    fl_value_set_string_take(result, "windowIconified",
+        fl_value_new_bool(self->window_visibility && self->window_visibility->iconified));
+    fl_value_set_string_take(result, "windowFullyObscured",
+        fl_value_new_bool(self->window_visibility && self->window_visibility->fully_obscured));
+    fl_value_set_string_take(result, "windowMapped",
+        fl_value_new_bool(!self->window_visibility || self->window_visibility->mapped));
+    fl_value_set_string_take(result, "windowFocused",
+        fl_value_new_bool(!self->window_visibility || self->window_visibility->focused));
     fl_value_set_string_take(result, "renderingSuspendedBrowsers", fl_value_new_int(suspended_browsers));
     fl_value_set_string_take(result, "publishedFrames", fl_value_new_int(published_frames));
     fl_value_set_string_take(result, "suppressedFrames", fl_value_new_int(suppressed_frames));
@@ -404,6 +455,8 @@ static void flutter_chromium_webview_plugin_dispose(GObject* object) {
   }
   delete self->keyboard;
   self->keyboard = nullptr;
+  delete self->window_visibility;
+  self->window_visibility = nullptr;
   delete self->channel_context;
   self->channel_context = nullptr;
   g_clear_pointer(&self->session, g_free);
@@ -417,6 +470,7 @@ static void flutter_chromium_webview_plugin_class_init(FlutterChromiumWebviewPlu
 
 static void flutter_chromium_webview_plugin_init(FlutterChromiumWebviewPlugin* self) {
   self->browsers = new std::map<int64_t, CefRefPtr<CefBrowserHandler>>();
+  self->window_visibility = new flutter_chromium_webview::WindowVisibilityState();
 }
 
 static void method_call_cb(FlMethodChannel*, FlMethodCall* call, gpointer data) {
@@ -433,8 +487,21 @@ void flutter_chromium_webview_plugin_register_with_registrar(FlPluginRegistrar* 
     self->keyboard = new CefKeyboard(window);
     g_signal_connect_object(view, "destroy", G_CALLBACK(ViewDestroyed), self, G_CONNECT_DEFAULT);
     if (GTK_IS_WINDOW(window)) {
+      EnsureWindowVisibilityEventMask(window);
+      g_signal_connect_object(window, "realize",
+                              G_CALLBACK(WindowRealized), self,
+                              G_CONNECT_DEFAULT);
       g_signal_connect_object(window, "window-state-event",
                               G_CALLBACK(WindowStateEvent), self,
+                              G_CONNECT_DEFAULT);
+      g_signal_connect_object(window, "visibility-notify-event",
+                              G_CALLBACK(WindowVisibilityEvent), self,
+                              G_CONNECT_DEFAULT);
+      g_signal_connect_object(window, "map",
+                              G_CALLBACK(WindowMapped), self,
+                              G_CONNECT_DEFAULT);
+      g_signal_connect_object(window, "unmap",
+                              G_CALLBACK(WindowUnmapped), self,
                               G_CONNECT_DEFAULT);
       application = G_APPLICATION(gtk_window_get_application(GTK_WINDOW(window)));
     }
