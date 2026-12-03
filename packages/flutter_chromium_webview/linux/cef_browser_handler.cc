@@ -378,10 +378,8 @@ void CefBrowserHandler::CreateBrowserAsync(std::string initial_url,
           notify(false, "DETACHED", "Browser was closed before creation completed");
           return;
         }
-        CefRefPtr<CefRequestContextHandler> ctx_handler =
-            new chromium_settings::ContextReadyHandler(std::move(finish_create));
-        auto context = chromium_settings::CustomContext(
-            requires_gesture, profile_name, ctx_handler);
+        auto context = chromium_settings::AcquireContext(
+            requires_gesture, profile_name, std::move(finish_create));
         if (!context) {
           self->creation_pending_on_ui_ = false;
           self->closing_.store(true, std::memory_order_release);

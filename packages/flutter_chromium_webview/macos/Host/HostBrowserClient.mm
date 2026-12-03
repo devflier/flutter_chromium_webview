@@ -339,9 +339,7 @@ void HostBrowserClient::CreateBrowser(int64_t browser_id, const std::string& url
         return;
     }
 
-    CefRefPtr<CefRequestContextHandler> ctxHandler =
-        new chromium_settings::ContextReadyHandler(std::move(finishCreate));
-    auto context = chromium_settings::CustomContext(requiresGesture, profile, ctxHandler);
+    auto context = chromium_settings::AcquireContext(requiresGesture, profile, std::move(finishCreate));
     if (!context) {
         _sessions.erase(browser_id);
         g_counters.activeBrowsers--;

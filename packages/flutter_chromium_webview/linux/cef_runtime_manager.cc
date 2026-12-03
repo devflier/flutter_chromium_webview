@@ -6,6 +6,7 @@
 #include <unistd.h>
 #include <utility>
 #include "include/cef_task.h"
+#include "../native/browser_settings.h"
 #include "../native/chromium_flags.h"
 
 bool ShouldDisableInnerSandboxForContainer(const ContainerSandboxInputs& inputs) {
@@ -302,6 +303,7 @@ void CefRuntimeManager::Shutdown() {
     };
     auto barrier = std::make_shared<Barrier>();
     bool barrier_posted = CefPostTask(TID_UI, new LambdaCefTask([barrier]() {
+      chromium_settings::ReleaseCachedContexts();
       std::lock_guard<std::mutex> lk(barrier->mutex);
       barrier->done = true;
       barrier->cv.notify_all();

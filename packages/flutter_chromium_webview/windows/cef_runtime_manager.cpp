@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
+#include "../native/browser_settings.h"
 #include "../native/chromium_flags.h"
 #include "../native/javascript_bridge.h"
 
@@ -292,6 +293,11 @@ void CefRuntimeManager::Shutdown() {
   if (browser_count_ != 0) {
     std::cerr << "[CEF] Shutdown timed out with " << browser_count_ << " browsers; skipping unsafe CefShutdown" << std::endl;
     return;
+  }
+  chromium_settings::ReleaseCachedContexts();
+  for (int i = 0; i < 10; ++i) {
+    CefDoMessageLoopWork();
+    Sleep(1);
   }
   CefShutdown();
   state_ = CefRuntimeState::kShutdown;

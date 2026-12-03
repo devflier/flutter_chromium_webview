@@ -284,10 +284,8 @@ void FlutterChromiumWebviewPlugin::HandleMethodCall(
       reply->Success(flutter::EncodableValue(res));
     };
 
-    CefRefPtr<CefRequestContextHandler> ctx_handler =
-        new chromium_settings::ContextReadyHandler(std::move(finish_create));
-    auto context = chromium_settings::CustomContext(
-        requires_gesture, profile_name, ctx_handler);
+    auto context = chromium_settings::AcquireContext(
+        requires_gesture, profile_name, std::move(finish_create));
     if (!context) {
       auto it = browsers_.find(browser_id);
       if (it != browsers_.end() && it->second == handler.get()) {

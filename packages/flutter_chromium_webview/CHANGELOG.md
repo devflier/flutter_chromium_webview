@@ -1,3 +1,8 @@
+## 0.5.10
+
+* Native (Windows, Linux & macOS): cache and reuse named persistent `CefRequestContext` instances (`profileName`) for the lifetime of the CEF runtime (`NamedProfileContextCache` / `AcquireContext`) and release them cleanly before `CefShutdown()`. This prevents Windows `ERROR_SHARING_VIOLATION` / Chromium `"Profile error occurred — Your preferences can not be read"` dialogs caused by tearing down and immediately reopening the same on-disk profile directory across browser close/recreate cycles.
+* Native (Windows, Linux & macOS): make `AllowAutoplay` idempotent via `GetPreference` checks before `SetPreference` so already-configured profiles do not needlessly rewrite `Preferences` on disk on every browser creation.
+
 ## 0.5.9
 
 * Linux: add `WindowVisibilityState` combining GTK3 `window-state-event` (`GDK_WINDOW_STATE_ICONIFIED`, `GDK_WINDOW_STATE_WITHDRAWN`, `GDK_WINDOW_STATE_FOCUSED`), `visibility-notify-event` (`GDK_VISIBILITY_FULLY_OBSCURED` / `GDK_VISIBILITY_PARTIAL` / `GDK_VISIBILITY_UNOBSCURED`), and `map`/`unmap` signals so minimizing, switching workspaces, or fully obscuring an unfocused toplevel on GNOME Wayland (Mutter) suspends off-screen CEF rendering (`SetWindowlessFrameRate(1)` + `OnPaint` gating) without relying solely on `GDK_WINDOW_STATE_ICONIFIED`.
