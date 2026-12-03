@@ -2,6 +2,7 @@
 #include "include/cef_app.h"
 #include "include/cef_application_mac.h"
 #include "ChromiumHostApp.h"
+#include "../../native/browser_settings.h"
 
 @interface ChromiumHostApplication : NSApplication <CefAppProtocol>
 @end
@@ -128,6 +129,7 @@ int main(int argc, char* argv[]) {
         if (!app->StartupFailed()) CefRunMessageLoop();
         NSLog(@"[CEFHost] After CefRunMessageLoop");
         
+        chromium_settings::ReleaseCachedContexts();
         CefShutdown();
         NSLog(@"[CEFHost] CefShutdown complete");
         return app->StartupFailed() ? 1 : 0;

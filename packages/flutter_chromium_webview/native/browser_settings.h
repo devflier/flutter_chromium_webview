@@ -5,8 +5,12 @@
 #include "include/cef_request_context_handler.h"
 #include <filesystem>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace chromium_settings {
 inline bool ValidUserAgent(const std::string &value) {
@@ -90,6 +94,110 @@ private:
   IMPLEMENT_REFCOUNTING(ContextReadyHandler);
 };
 
+// Retains persistent named-profile CefRequestContext instances for the lifetime
+// of the CEF runtime (released via ReleaseCachedContexts() before CefShutdown).
+// Destroying and recreating a Chrome-runtime ProfileImpl for the same on-disk
+// cache_path across rapid browser close/open cycles (e.g. track switches or
+// idle reclamation) races on Windows against Chromium's asynchronous
+// ImportantFileWriter flush of Preferences/Secure Preferences, triggering
+// Chromium's "Profile error occurred / Your preferences can not be read" dialog.
+class NamedProfileContextCache {
+public:
+  static NamedProfileContextCache &GetInstance() {
+    static auto *instance = new NamedProfileContextCache();
+    return *instance;
+  }
+
+  CefRefPtr<CefRequestContext>
+  Acquire(const std::string &profile_name,
+          ContextReadyHandler::Callback on_ready) {
+    CefString profile_path = ProfileCachePath(profile_name);
+    if (profile_path.empty())
+      return nullptr;
+
+    CefRefPtr<CefRequestContext> ready_context;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      auto it = entries_.find(profile_name);
+      if (it != entries_.end()) {
+        if (it->second->initialized && it->second->context) {
+          ready_context = it->second->context;
+        } else {
+          it->second->waiters.push_back(std::move(on_ready));
+          return it->second->context;
+        }
+      } else {
+        auto entry = std::make_shared<Entry>();
+        entry->waiters.push_back(std::move(on_ready));
+        entries_.emplace(profile_name, std::move(entry));
+      }
+    }
+
+    if (ready_context) {
+      if (on_ready)
+        on_ready(ready_context);
+      return ready_context;
+    }
+
+    CefRequestContextSettings settings;
+    CefString(&settings.cache_path) = profile_path;
+    CefRefPtr<CefRequestContextHandler> handler = new ContextReadyHandler(
+        [this, profile_name](CefRefPtr<CefRequestContext> ctx) {
+          std::vector<ContextReadyHandler::Callback> callbacks;
+          {
+            std::lock_guard<std::mutex> lock(mutex_);
+            auto it = entries_.find(profile_name);
+            if (it == entries_.end())
+              return;
+            it->second->context = ctx;
+            it->second->initialized = true;
+            callbacks = std::move(it->second->waiters);
+            it->second->waiters.clear();
+          }
+          for (auto &cb : callbacks) {
+            if (cb)
+              cb(ctx);
+          }
+        });
+
+    auto context = CefRequestContext::CreateContext(settings, handler);
+    if (!context) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      entries_.erase(profile_name);
+      return nullptr;
+    }
+
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      auto it = entries_.find(profile_name);
+      if (it != entries_.end() && !it->second->context) {
+        it->second->context = context;
+      }
+    }
+    return context;
+  }
+
+  void ReleaseAll() {
+    std::unordered_map<std::string, std::shared_ptr<Entry>> released;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      released = std::move(entries_);
+      entries_.clear();
+    }
+    released.clear();
+  }
+
+private:
+  struct Entry {
+    CefRefPtr<CefRequestContext> context;
+    bool initialized = false;
+    std::vector<ContextReadyHandler::Callback> waiters;
+  };
+
+  std::mutex mutex_;
+  std::unordered_map<std::string, std::shared_ptr<Entry>> entries_;
+};
+
 // Creates a custom CefRequestContext when either a named persistent profile
 // or a non-default autoplay policy is requested:
 // - profileName non-empty: persistent on-disk profile under root_cache_path.
@@ -98,6 +206,7 @@ private:
 inline CefRefPtr<CefRequestContext>
 CustomContext(bool requires_gesture, const std::string &profile_name,
               CefRefPtr<CefRequestContextHandler> handler = nullptr) {
+  (void)requires_gesture;
   CefRequestContextSettings settings;
   if (!profile_name.empty()) {
     CefString profile_path = ProfileCachePath(profile_name);
@@ -108,24 +217,54 @@ CustomContext(bool requires_gesture, const std::string &profile_name,
   return CefRequestContext::CreateContext(settings, handler);
 }
 
+// Acquires a CefRequestContext and invokes on_ready once initialized:
+// - profileName non-empty: reuses a cached persistent context for the lifetime
+//   of the CEF runtime to prevent ProfileImpl teardown/reopen races.
+// - profileName empty: creates an isolated, uncached in-memory context.
+inline CefRefPtr<CefRequestContext>
+AcquireContext(bool requires_gesture, const std::string &profile_name,
+               ContextReadyHandler::Callback on_ready) {
+  (void)requires_gesture;
+  if (!profile_name.empty()) {
+    return NamedProfileContextCache::GetInstance().Acquire(
+        profile_name, std::move(on_ready));
+  }
+  CefRequestContextSettings settings;
+  CefRefPtr<CefRequestContextHandler> handler =
+      new ContextReadyHandler(std::move(on_ready));
+  return CefRequestContext::CreateContext(settings, handler);
+}
+
+inline void ReleaseCachedContexts() {
+  NamedProfileContextCache::GetInstance().ReleaseAll();
+}
+
 inline bool AllowAutoplay(CefRefPtr<CefRequestContext> context,
                           std::string &error) {
   if (!context) {
     error = "Missing request context";
     return false;
   }
-  auto value = CefValue::Create();
-  value->SetBool(true);
   CefString detail;
-  if (!context->SetPreference("media.autoplay_allowed", value, detail)) {
-    error = detail.ToString();
-    return false;
+  auto existing_allowed = context->GetPreference("media.autoplay_allowed");
+  if (!existing_allowed || existing_allowed->GetType() != VTYPE_BOOL ||
+      !existing_allowed->GetBool()) {
+    auto value = CefValue::Create();
+    value->SetBool(true);
+    if (!context->SetPreference("media.autoplay_allowed", value, detail)) {
+      error = detail.ToString();
+      return false;
+    }
   }
-  value = CefValue::Create();
-  value->SetBool(false);
-  if (!context->SetPreference("media.block_autoplay", value, detail)) {
-    error = detail.ToString();
-    return false;
+  auto existing_block = context->GetPreference("media.block_autoplay");
+  if (!existing_block || existing_block->GetType() != VTYPE_BOOL ||
+      existing_block->GetBool()) {
+    auto value = CefValue::Create();
+    value->SetBool(false);
+    if (!context->SetPreference("media.block_autoplay", value, detail)) {
+      error = detail.ToString();
+      return false;
+    }
   }
   return true;
 }

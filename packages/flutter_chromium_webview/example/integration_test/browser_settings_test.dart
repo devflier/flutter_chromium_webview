@@ -146,6 +146,50 @@ void main() {
       await waitFor(() => results.containsKey('allowed'));
       expect(results['allowed']!['status'], 'playing');
       expect(results['allowed']!['ua'], agent);
+
+      // Rapidly close and reopen a named persistent profile across multiple
+      // browser lifetimes (mirroring track switches / idle reclamation) to
+      // ensure the cached CefRequestContext prevents Windows profile-lock
+      // dialogs and preserves cookies and autoplay across recreations.
+      for (var cycle = 0; cycle < 8; cycle++) {
+        final key = 'reopen_$cycle';
+        results.remove(key);
+        final controller = ChromiumWebViewController(
+          initialUrl: '$origin/$key',
+          profileName: 'rapid_reopen_profile',
+          mediaPlaybackRequiresUserGesture: false,
+          javaScriptChannels: [
+            JavaScriptChannel(
+              name: 'player',
+              allowedOrigins: {origin},
+              onMessageReceived: (value) {
+                final decoded =
+                    jsonDecode(value.message) as Map<String, dynamic>;
+                results[decoded['key'] as String] = decoded;
+              },
+            ),
+          ],
+        );
+        try {
+          await controller.createBrowser();
+          await waitFor(() => results.containsKey(key));
+          expect(results[key]!['status'], 'playing');
+          if (cycle == 0) {
+            await controller.executeJavaScript(
+              "document.cookie = 'persisted_session=ok; max-age=3600; path=/';",
+            );
+            await tester.pump(const Duration(milliseconds: 50));
+          } else {
+            expect(
+              results[key]!['cookie'],
+              contains('persisted_session=ok'),
+              reason: 'Cookie should persist on named profile cycle $cycle',
+            );
+          }
+        } finally {
+          await controller.dispose();
+        }
+      }
     } finally {
       await allowed.dispose();
       await normal.dispose();
