@@ -104,8 +104,8 @@ private:
 class NamedProfileContextCache {
 public:
   static NamedProfileContextCache &GetInstance() {
-    static NamedProfileContextCache instance;
-    return instance;
+    static auto *instance = new NamedProfileContextCache();
+    return *instance;
   }
 
   CefRefPtr<CefRequestContext>
