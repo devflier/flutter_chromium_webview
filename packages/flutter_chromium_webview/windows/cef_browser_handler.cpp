@@ -317,6 +317,153 @@ void CefBrowserHandler::OnAddressChange(CefRefPtr<CefBrowser> browser, CefRefPtr
   }
 }
 
+bool CefBrowserHandler::OnCursorChange(CefRefPtr<CefBrowser> browser,
+                                       CefCursorHandle cursor,
+                                       cef_cursor_type_t type,
+                                       const CefCursorInfo& custom_cursor_info) {
+  // Flutter owns the host window cursor. Custom bitmaps and future types
+  // fall back to the arrow; do not let CEF change the host cursor directly.
+  const char* kind = "basic";
+  switch (type) {
+    case CT_POINTER:
+      kind = "basic";
+      break;
+    case CT_CROSS:
+      kind = "precise";
+      break;
+    case CT_HAND:
+      kind = "click";
+      break;
+    case CT_IBEAM:
+      kind = "text";
+      break;
+    case CT_WAIT:
+      kind = "wait";
+      break;
+    case CT_HELP:
+      kind = "help";
+      break;
+    case CT_EASTRESIZE:
+      kind = "resizeRight";
+      break;
+    case CT_NORTHRESIZE:
+      kind = "resizeUp";
+      break;
+    case CT_NORTHEASTRESIZE:
+      kind = "resizeUpRight";
+      break;
+    case CT_NORTHWESTRESIZE:
+      kind = "resizeUpLeft";
+      break;
+    case CT_SOUTHRESIZE:
+      kind = "resizeDown";
+      break;
+    case CT_SOUTHEASTRESIZE:
+      kind = "resizeDownRight";
+      break;
+    case CT_SOUTHWESTRESIZE:
+      kind = "resizeDownLeft";
+      break;
+    case CT_WESTRESIZE:
+      kind = "resizeLeft";
+      break;
+    case CT_NORTHSOUTHRESIZE:
+      kind = "resizeUpDown";
+      break;
+    case CT_EASTWESTRESIZE:
+      kind = "resizeLeftRight";
+      break;
+    case CT_NORTHEASTSOUTHWESTRESIZE:
+      kind = "resizeUpRightDownLeft";
+      break;
+    case CT_NORTHWESTSOUTHEASTRESIZE:
+      kind = "resizeUpLeftDownRight";
+      break;
+    case CT_COLUMNRESIZE:
+      kind = "resizeColumn";
+      break;
+    case CT_ROWRESIZE:
+      kind = "resizeRow";
+      break;
+    case CT_MIDDLEPANNING:
+    case CT_EASTPANNING:
+    case CT_NORTHPANNING:
+    case CT_NORTHEASTPANNING:
+    case CT_NORTHWESTPANNING:
+    case CT_SOUTHPANNING:
+    case CT_SOUTHEASTPANNING:
+    case CT_SOUTHWESTPANNING:
+    case CT_WESTPANNING:
+    case CT_MIDDLE_PANNING_VERTICAL:
+    case CT_MIDDLE_PANNING_HORIZONTAL:
+      kind = "allScroll";
+      break;
+    case CT_MOVE:
+      kind = "move";
+      break;
+    case CT_VERTICALTEXT:
+      kind = "verticalText";
+      break;
+    case CT_CELL:
+      kind = "cell";
+      break;
+    case CT_CONTEXTMENU:
+      kind = "contextMenu";
+      break;
+    case CT_ALIAS:
+      kind = "alias";
+      break;
+    case CT_PROGRESS:
+      kind = "progress";
+      break;
+    case CT_NODROP:
+      kind = "noDrop";
+      break;
+    case CT_COPY:
+      kind = "copy";
+      break;
+    case CT_NONE:
+      kind = "none";
+      break;
+    case CT_NOTALLOWED:
+      kind = "forbidden";
+      break;
+    case CT_ZOOMIN:
+      kind = "zoomIn";
+      break;
+    case CT_ZOOMOUT:
+      kind = "zoomOut";
+      break;
+    case CT_GRAB:
+      kind = "grab";
+      break;
+    case CT_GRABBING:
+      kind = "grabbing";
+      break;
+
+    case CT_DND_NONE:
+      kind = "noDrop";
+      break;
+    case CT_DND_MOVE:
+      kind = "move";
+      break;
+    case CT_DND_COPY:
+      kind = "copy";
+      break;
+    case CT_DND_LINK:
+      kind = "alias";
+      break;
+    default:
+      break;
+  }
+  if (on_event_) {
+    flutter::EncodableMap args;
+    args[flutter::EncodableValue("kind")] = flutter::EncodableValue(kind);
+    on_event_("cursorChanged", args);
+  }
+  return true;
+}
+
 void CefBrowserHandler::OnTitleChange(CefRefPtr<CefBrowser> browser, const CefString& title) {
   if (on_event_) {
     flutter::EncodableMap args;

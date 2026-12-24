@@ -24,6 +24,7 @@ import 'package:flutter/foundation.dart' show defaultTargetPlatform, kDebugMode;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart' show PlatformViewHitTestBehavior;
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_chromium_webview_platform_interface/flutter_chromium_webview_platform_interface.dart';
@@ -496,6 +497,7 @@ class ChromiumWebViewController extends ChangeNotifier {
         _controllers.remove(oldId);
         _pendingEvents.remove(oldId);
         _browserId = null;
+        _mouseCursor = SystemMouseCursors.basic;
         _textureId = null;
         _popupTextureId = null;
         _isPopupShowing = false;
@@ -603,6 +605,16 @@ class ChromiumWebViewController extends ChangeNotifier {
             sourceBrowserId: browserEvent.browserId,
           ),
         );
+        break;
+      case 'cursorChanged':
+        if (defaultTargetPlatform != TargetPlatform.windows) return;
+        final kind = eventArgs['kind'];
+        if (kind is! String) return;
+        final cursor = _windowsCursors[kind] ?? SystemMouseCursors.basic;
+        if (_mouseCursor != cursor) {
+          _mouseCursor = cursor;
+          notifyListeners();
+        }
         break;
       case 'popupShow':
         final show = eventArgs['show'];
@@ -716,6 +728,46 @@ class ChromiumWebViewController extends ChangeNotifier {
 
   /// The Flutter texture ID used for rendering the browser's HTML popup buffer.
   int? get popupTextureId => _isDisposed ? null : _popupTextureId;
+
+  MouseCursor _mouseCursor = SystemMouseCursors.basic;
+
+  static const _windowsCursors = <String, MouseCursor>{
+    'basic': SystemMouseCursors.basic,
+    'precise': SystemMouseCursors.precise,
+    'click': SystemMouseCursors.click,
+    'text': SystemMouseCursors.text,
+    'wait': SystemMouseCursors.wait,
+    'help': SystemMouseCursors.help,
+    'resizeRight': SystemMouseCursors.resizeRight,
+    'resizeUp': SystemMouseCursors.resizeUp,
+    'resizeUpRight': SystemMouseCursors.resizeUpRight,
+    'resizeUpLeft': SystemMouseCursors.resizeUpLeft,
+    'resizeDown': SystemMouseCursors.resizeDown,
+    'resizeDownRight': SystemMouseCursors.resizeDownRight,
+    'resizeDownLeft': SystemMouseCursors.resizeDownLeft,
+    'resizeLeft': SystemMouseCursors.resizeLeft,
+    'resizeUpDown': SystemMouseCursors.resizeUpDown,
+    'resizeLeftRight': SystemMouseCursors.resizeLeftRight,
+    'resizeUpRightDownLeft': SystemMouseCursors.resizeUpRightDownLeft,
+    'resizeUpLeftDownRight': SystemMouseCursors.resizeUpLeftDownRight,
+    'resizeColumn': SystemMouseCursors.resizeColumn,
+    'resizeRow': SystemMouseCursors.resizeRow,
+    'allScroll': SystemMouseCursors.allScroll,
+    'move': SystemMouseCursors.move,
+    'verticalText': SystemMouseCursors.verticalText,
+    'cell': SystemMouseCursors.cell,
+    'contextMenu': SystemMouseCursors.contextMenu,
+    'alias': SystemMouseCursors.alias,
+    'progress': SystemMouseCursors.progress,
+    'noDrop': SystemMouseCursors.noDrop,
+    'copy': SystemMouseCursors.copy,
+    'none': SystemMouseCursors.none,
+    'forbidden': SystemMouseCursors.forbidden,
+    'zoomIn': SystemMouseCursors.zoomIn,
+    'zoomOut': SystemMouseCursors.zoomOut,
+    'grab': SystemMouseCursors.grab,
+    'grabbing': SystemMouseCursors.grabbing,
+  };
 
   bool _isPopupShowing = false;
 
@@ -843,6 +895,7 @@ class ChromiumWebViewController extends ChangeNotifier {
       _pendingEvents.remove(id);
     }
     _browserId = null;
+    _mouseCursor = SystemMouseCursors.basic;
     _textureId = null;
     _popupTextureId = null;
     _isPopupShowing = false;
@@ -959,6 +1012,7 @@ class ChromiumWebViewController extends ChangeNotifier {
         _controllers.remove(newBrowserId);
         _pendingEvents.remove(newBrowserId);
         _browserId = null;
+        _mouseCursor = SystemMouseCursors.basic;
         _textureId = null;
         _popupTextureId = null;
         await _platform.disposeBrowser(newBrowserId);
@@ -989,6 +1043,7 @@ class ChromiumWebViewController extends ChangeNotifier {
         // If the host crashes during initialization, createBrowser throws.
         // We simulate a browser crash event to recreate the browser transparently.
         _browserId = null;
+        _mouseCursor = SystemMouseCursors.basic;
         _textureId = null;
         _popupTextureId = null;
         _isPopupShowing = false;
@@ -1311,6 +1366,7 @@ class ChromiumWebViewController extends ChangeNotifier {
     }
     final id = _browserId;
     _browserId = null;
+    _mouseCursor = SystemMouseCursors.basic;
     _textureId = null;
     _popupTextureId = null;
     if (id != null) {
@@ -1574,6 +1630,21 @@ class _ChromiumWebViewState extends State<ChromiumWebView> {
   }
 
   Widget _pointerSurface(Widget child) => MouseRegion(
+    cursor: defaultTargetPlatform == TargetPlatform.windows
+        ? widget.controller._mouseCursor
+        : MouseCursor.defer,
+    // Retain the browser cursor across leave/re-enter: CEF can keep the same
+    // type without sending another change. MouseRegion restores the host cursor.
+    onEnter: defaultTargetPlatform == TargetPlatform.windows
+        ? (event) {
+            // MouseTracker updates after layout have no accompanying pointer
+            // event. Normal entry is already forwarded by Listener below.
+            if (SchedulerBinding.instance.schedulerPhase ==
+                SchedulerPhase.postFrameCallbacks) {
+              _handlePointerEvent(event, PointerInputType.move);
+            }
+          }
+        : null,
     onExit: (event) => _handlePointerEvent(event, PointerInputType.leave),
     child: Listener(
       behavior: HitTestBehavior.opaque,

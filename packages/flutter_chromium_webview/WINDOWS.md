@@ -62,6 +62,19 @@ The smoke check launches the copied bundle, sends an ordinary window close,
 requires exit code zero and CEF shutdown completion, and checks for surviving
 subprocesses. CI runs this check after its release build.
 
+## Windows mouse cursors
+
+CEF cursor changes are forwarded through browser events and applied by Flutter
+for each WebView, including its popup surface. Standard CSS cursors use the
+corresponding `SystemMouseCursors`; panning cursors use `allScroll`. Leaving the
+WebView restores the surrounding Flutter cursor, and re-entering restores that
+browser's last cursor while CEF processes the new pointer position.
+
+Custom CSS image cursors (`cursor: url(...)`) are not rendered: CEF's custom
+bitmap/hotspot data is not forwarded and the cursor falls back to the standard
+arrow. Unknown cursor types also use the arrow. Explicit `cursor: none` remains
+hidden. Other platforms retain their existing cursor behavior.
+
 ## Performance, Memory, and Media Controls
 
 - **Event-driven message pump**: Windows runs CEF with `external_message_pump = true` and `CefBrowserProcessHandler::OnScheduleMessagePumpWork()` marshaled through a hidden `HWND_MESSAGE` window on the Flutter Win32 UI thread. No fixed 10 ms polling timer runs while idle, eliminating unnecessary wakeups while preserving Win32 thread affinity and responsive input/rendering.
